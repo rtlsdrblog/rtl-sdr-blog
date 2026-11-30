@@ -61,7 +61,7 @@ sudo apt install debhelper
 
 git clone https://github.com/rtlsdrblog/rtl-sdr-blog
 cd rtl-sdr-blog
-sudo dpkg-buildpackage -b --no-sign
+dpkg-buildpackage -b --no-sign
 cd ..
 
 sudo dpkg -i librtlsdr0_*.deb
