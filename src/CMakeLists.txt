@@ -29,6 +29,11 @@ target_include_directories(rtlsdr PUBLIC
   )
 set_target_properties(rtlsdr PROPERTIES DEFINE_SYMBOL "rtlsdr_EXPORTS")
 set_target_properties(rtlsdr PROPERTIES OUTPUT_NAME rtlsdr)
+if(MINGW)
+# Name the DLL rtlsdr.dll (not librtlsdr.dll), as MSVC builds and existing
+# Windows SDR applications expect. Import lib stays librtlsdr.dll.a.
+set_target_properties(rtlsdr PROPERTIES PREFIX "")
+endif()
 set_target_properties(rtlsdr PROPERTIES SOVERSION ${MAJOR_VERSION})
 set_target_properties(rtlsdr PROPERTIES VERSION ${LIBVER})
 generate_export_header(rtlsdr)

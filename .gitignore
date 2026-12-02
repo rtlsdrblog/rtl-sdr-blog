@@ -39,3 +39,6 @@ CMakeCache.txt
 */CMakeFiles
 CMakeFiles
 *.cmake
+build/
+build32/
+dist/

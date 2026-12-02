@@ -92,6 +92,10 @@ struct r82xx_priv {
 
 	uint32_t			bw;	/* in MHz */
 
+	/* 0 (default): PLL sigma-delta dithering enabled (chip default).
+	 * 1: dithering disabled, for exact/repeatable tuning. */
+	int				disable_dither;
+
 	void *rtl_dev;
 };
 
@@ -119,5 +123,6 @@ int r82xx_set_gain(struct r82xx_priv *priv, int set_manual_gain, int gain);
 int r82xx_set_bandwidth(struct r82xx_priv *priv, int bandwidth,  uint32_t rate);
 int r82xx_toggle_test(struct r82xx_priv *priv, int toggle);
 int r82xx_set_vga_gain(struct r82xx_priv *priv);
+int r82xx_set_dither(struct r82xx_priv *priv, int dither);
 
 #endif

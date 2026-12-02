@@ -442,6 +442,8 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 	uint8_t refdiv2 = 0;
 	uint8_t ni, si, nint, vco_fine_tune, val;
 	uint8_t data[5];
+	/* R18 (0x12) bit 4: 1 = PLL sigma-delta dithering disabled */
+	uint8_t dither_bit = priv->disable_dither ? 0x10 : 0x00;
 
 	/* Frequency in kHz */
 	freq_khz = (freq + 500) / 1000;
@@ -461,7 +463,7 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 	/* rc = r82xx_write_reg_mask(priv, 0x12, 0x80, 0xe0); */
 
 	/* RTL-SDR Blog Modification: Set VCO current to MAX */
-	rc = r82xx_write_reg_mask(priv, 0x12, 0x06, 0xff);
+	rc = r82xx_write_reg_mask(priv, 0x12, 0x06 | dither_bit, 0xff);
 	if (rc < 0)
 		return rc;
 
@@ -519,7 +521,8 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 	else
 		val = 0x00;
 
-	rc = r82xx_write_reg_mask(priv, 0x12, val, 0x08);
+	/* pw_sdm (bit 3) and dither (bit 4) */
+	rc = r82xx_write_reg_mask(priv, 0x12, val | dither_bit, 0x18);
 	if (rc < 0)
 		return rc;
 
@@ -554,8 +557,9 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 		if (!i) {
 			/* Didn't lock. Increase VCO current */
 			/* rc = r82xx_write_reg_mask(priv, 0x12, 0x60, 0xe0); */
-			/* RTL-SDR Blog Hack: Set max current */
-			rc = r82xx_write_reg_mask(priv, 0x12, 0x06, 0xff);
+			/* RTL-SDR Blog Hack: Set max current
+			 * (full register write: keep the dither setting) */
+			rc = r82xx_write_reg_mask(priv, 0x12, 0x06 | dither_bit, 0xff);
 			if (rc < 0)
 				return rc;
 		}
@@ -1424,6 +1428,13 @@ static int r82xx_xtal_check(struct r82xx_priv *priv)
 		return -1;
 
 	return r82xx_xtal_capacitor[i][1];
+}
+
+/* Takes effect on the next PLL programming (i.e. next r82xx_set_freq()). */
+int r82xx_set_dither(struct r82xx_priv *priv, int dither)
+{
+	priv->disable_dither = !dither;
+	return 0;
 }
 
 int r82xx_init(struct r82xx_priv *priv)

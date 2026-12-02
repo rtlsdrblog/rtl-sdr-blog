@@ -125,7 +125,7 @@ struct rtlsdr_dev {
 	enum rtlsdr_ds_mode direct_sampling_mode;
 };
 
-void rtlsdr_set_gpio_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val);
+static int rtlsdr_gpio_set_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val);
 static int rtlsdr_set_if_freq(rtlsdr_dev_t *dev, uint32_t freq);
 
 /* generic tuner interface functions, shall be moved to the tuner implementations */
@@ -186,7 +186,7 @@ int _fc0012_init(void *dev) { return fc0012_init(dev); }
 int fc0012_exit(void *dev) { return 0; }
 int fc0012_set_freq(void *dev, uint32_t freq) {
 	/* select V-band/U-band filter */
-	rtlsdr_set_gpio_bit(dev, 6, (freq > 300000000) ? 1 : 0);
+	rtlsdr_gpio_set_bit(dev, 6, (freq > 300000000) ? 1 : 0);
 	return fc0012_set_params(dev, freq, 6000000);
 }
 int fc0012_set_bw(void *dev, int bw) { return 0; }
@@ -554,25 +554,33 @@ int rtlsdr_demod_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint1
 	return (r == len) ? 0 : -1;
 }
 
-void rtlsdr_set_gpio_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val)
+/*
+ * Internal GPIO helpers (formerly rtlsdr_set_gpio_bit / rtlsdr_set_gpio_output,
+ * renamed so those names can be used by the public, int-returning API below).
+ * They return the result of the last register write (< 0 on USB error);
+ * internal callers ignore it, as before.
+ */
+static int rtlsdr_gpio_set_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val)
 {
 	uint16_t r;
 
 	gpio = 1 << gpio;
 	r = rtlsdr_read_reg(dev, SYSB, GPO, 1);
 	r = val ? (r | gpio) : (r & ~gpio);
-	rtlsdr_write_reg(dev, SYSB, GPO, r, 1);
+	return rtlsdr_write_reg(dev, SYSB, GPO, r, 1);
 }
 
-void rtlsdr_set_gpio_output(rtlsdr_dev_t *dev, uint8_t gpio)
+static int rtlsdr_gpio_set_output(rtlsdr_dev_t *dev, uint8_t gpio)
 {
-	int r;
+	int r, w1, w2;
 	gpio = 1 << gpio;
 
 	r = rtlsdr_read_reg(dev, SYSB, GPD, 1);
-	rtlsdr_write_reg(dev, SYSB, GPD, r & ~gpio, 1);
+	w1 = rtlsdr_write_reg(dev, SYSB, GPD, r & ~gpio, 1);
 	r = rtlsdr_read_reg(dev, SYSB, GPOE, 1);
-	rtlsdr_write_reg(dev, SYSB, GPOE, r | gpio, 1);
+	w2 = rtlsdr_write_reg(dev, SYSB, GPOE, r | gpio, 1);
+
+	return (w1 < 0) ? w1 : w2;
 }
 
 void rtlsdr_set_i2c_repeater(rtlsdr_dev_t *dev, int on)
@@ -1634,11 +1642,11 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
 	}
 
 	/* initialise GPIOs */
-	rtlsdr_set_gpio_output(dev, 4);
+	rtlsdr_gpio_set_output(dev, 4);
 
 	/* reset tuner before probing */
-	rtlsdr_set_gpio_bit(dev, 4, 1);
-	rtlsdr_set_gpio_bit(dev, 4, 0);
+	rtlsdr_gpio_set_bit(dev, 4, 1);
+	rtlsdr_gpio_set_bit(dev, 4, 0);
 
 	reg = rtlsdr_i2c_read_reg(dev, FC2580_I2C_ADDR, FC2580_CHECK_ADDR);
 	if ((reg & 0x7f) == FC2580_CHECK_VAL) {
@@ -1650,7 +1658,7 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
 	reg = rtlsdr_i2c_read_reg(dev, FC0012_I2C_ADDR, FC0012_CHECK_ADDR);
 	if (reg == FC0012_CHECK_VAL) {
 		fprintf(stderr, "Found Fitipower FC0012 tuner\n");
-		rtlsdr_set_gpio_output(dev, 6);
+		rtlsdr_gpio_set_output(dev, 6);
 		dev->tuner_type = RTLSDR_TUNER_FC0012;
 		goto found;
 	}
@@ -2102,8 +2110,8 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
 	if(gpio == 0 && dev->force_bt)
 		on = 1;
 
-	rtlsdr_set_gpio_output(dev, gpio);
-	rtlsdr_set_gpio_bit(dev, gpio, on);
+	rtlsdr_gpio_set_output(dev, gpio);
+	rtlsdr_gpio_set_bit(dev, gpio, on);
 
 	return 0;
 }
@@ -2111,4 +2119,172 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
 int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on)
 {
 	return rtlsdr_set_bias_tee_gpio(dev, 0, on);
+}
+
+/*
+ * PLL dithering and raw GPIO access.
+ *
+ * API- and behaviour-compatible with the librtlsdr fork, so that programs
+ * written against it (e.g. pyrtlsdr >= 0.3, which binds all of these
+ * unconditionally) also work with this driver.
+ */
+
+int rtlsdr_set_dithering(rtlsdr_dev_t *dev, int dither)
+{
+	if (!dev || !dev->tuner)
+		return -1;
+
+	/* Dither control only exists on the Rafael Micro R82xx tuners.
+	 * Like the librtlsdr fork, report "not applicable" with a positive
+	 * value rather than an error, so callers that only treat < 0 as a
+	 * failure (pyrtlsdr's open()) keep working with other tuners. */
+	if (dev->tuner_type != RTLSDR_TUNER_R820T &&
+	    dev->tuner_type != RTLSDR_TUNER_R828D)
+		return 1;
+
+	r82xx_set_dither(&dev->r82xx_p, dither);
+
+	/* Re-program the PLL so the change takes effect now, not only on the
+	 * next retune (the fork only applied it on the next retune). */
+	if (dev->freq && !dev->direct_sampling)
+		return rtlsdr_set_center_freq(dev, dev->freq);
+
+	return 0;
+}
+
+/* Single-byte SYS register read that reports USB errors instead of
+ * returning an undefined value like rtlsdr_read_reg() does. */
+static int rtlsdr_read_sys_reg(rtlsdr_dev_t *dev, uint16_t addr, uint8_t *val)
+{
+	unsigned char data[2] = { 0, 0 };
+	int r;
+
+	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, (SYSB << 8),
+				    data, 1, CTRL_TIMEOUT);
+	if (r != 1) {
+		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
+		return -1;
+	}
+
+	*val = data[0];
+	return 0;
+}
+
+static int rtlsdr_write_sys_reg(rtlsdr_dev_t *dev, uint16_t addr, uint8_t val)
+{
+	return (rtlsdr_write_reg(dev, SYSB, addr, val, 1) == 1) ? 0 : -1;
+}
+
+int rtlsdr_set_gpio_output(rtlsdr_dev_t *dev, uint8_t gpio)
+{
+	uint8_t r, mask;
+
+	if (!dev || gpio > 7)
+		return -1;
+	mask = 1 << gpio;
+
+	if (rtlsdr_read_sys_reg(dev, GPD, &r) < 0 ||
+	    rtlsdr_write_sys_reg(dev, GPD, r & ~mask) < 0)
+		return -1;
+	if (rtlsdr_read_sys_reg(dev, GPOE, &r) < 0 ||
+	    rtlsdr_write_sys_reg(dev, GPOE, r | mask) < 0)
+		return -1;
+
+	return 0;
+}
+
+int rtlsdr_set_gpio_input(rtlsdr_dev_t *dev, uint8_t gpio)
+{
+	uint8_t r, mask;
+
+	if (!dev || gpio > 7)
+		return -1;
+	mask = 1 << gpio;
+
+	/* Releasing GPIO 0 would switch off a bias tee forced on via EEPROM */
+	if (gpio == 0 && dev->force_bt)
+		return -1;
+
+	if (rtlsdr_read_sys_reg(dev, GPD, &r) < 0 ||
+	    rtlsdr_write_sys_reg(dev, GPD, r | mask) < 0)
+		return -1;
+	if (rtlsdr_read_sys_reg(dev, GPOE, &r) < 0 ||
+	    rtlsdr_write_sys_reg(dev, GPOE, r & ~mask) < 0)
+		return -1;
+
+	return 0;
+}
+
+int rtlsdr_set_gpio_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val)
+{
+	uint8_t r, mask;
+
+	if (!dev || gpio > 7)
+		return -1;
+	mask = 1 << gpio;
+
+	/* Same protection as rtlsdr_set_bias_tee_gpio() */
+	if (gpio == 0 && dev->force_bt)
+		val = 1;
+
+	if (rtlsdr_read_sys_reg(dev, GPO, &r) < 0)
+		return -1;
+	r = val ? (r | mask) : (r & ~mask);
+
+	return rtlsdr_write_sys_reg(dev, GPO, r);
+}
+
+int rtlsdr_get_gpio_bit(rtlsdr_dev_t *dev, uint8_t gpio, int *val)
+{
+	uint8_t r;
+
+	if (!dev || !val || gpio > 7)
+		return -1;
+
+	if (rtlsdr_read_sys_reg(dev, GPI, &r) < 0)
+		return -1;
+
+	*val = (r & (1 << gpio)) ? 1 : 0;
+	return 0;
+}
+
+int rtlsdr_set_gpio_byte(rtlsdr_dev_t *dev, int val)
+{
+	if (!dev)
+		return -1;
+
+	if (dev->force_bt)
+		val |= 0x01;
+
+	return rtlsdr_write_sys_reg(dev, GPO, (uint8_t)val);
+}
+
+int rtlsdr_get_gpio_byte(rtlsdr_dev_t *dev, int *val)
+{
+	uint8_t r;
+
+	if (!dev || !val)
+		return -1;
+
+	if (rtlsdr_read_sys_reg(dev, GPI, &r) < 0)
+		return -1;
+
+	*val = r;
+	return 0;
+}
+
+/* Despite the name (kept for compatibility with the librtlsdr fork), this
+ * reads the GPIO direction register: a set bit means the pin is an input. */
+int rtlsdr_set_gpio_status(rtlsdr_dev_t *dev, int *status)
+{
+	uint8_t r;
+
+	if (!dev || !status)
+		return -1;
+
+	if (rtlsdr_read_sys_reg(dev, GPD, &r) < 0)
+		return -1;
+
+	*status = r;
+	return 0;
 }
