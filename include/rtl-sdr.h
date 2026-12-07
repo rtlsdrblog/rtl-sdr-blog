@@ -166,9 +166,14 @@ RTLSDR_API uint32_t rtlsdr_get_center_freq(rtlsdr_dev_t *dev);
  * which case the tuner is not on the requested frequency and the device delivers
  * noise. Only the R820T, R820T2 and R828D report a lock state.
  *
+ * The state describes the last tune only: it is cleared when a new tune starts,
+ * so a tune that fails before reaching the PLL step reports 0 rather than the
+ * lock an earlier tune achieved.
+ *
  * \param dev the device handle given by rtlsdr_open()
  * \return 1 if the PLL is locked, 0 if it is not, -1 if the tuner does not
- *         report it or dev is NULL
+ *         report it or dev is NULL, -2 if the tuner is bypassed because direct
+ *         sampling is in use
  */
 RTLSDR_API int rtlsdr_get_pll_locked(rtlsdr_dev_t *dev);
 
