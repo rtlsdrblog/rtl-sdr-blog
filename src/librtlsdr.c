@@ -1791,6 +1791,86 @@ int rtlsdr_close(rtlsdr_dev_t *dev)
 	return 0;
 }
 
+/* Reset the device's USB connection and restore the state it was in.
+ *
+ * A device can sit on the bus but stop answering: control and bulk transfers
+ * fail, so every later call fails, and closing and reopening from the
+ * application does not help because it is the host side of the link that is
+ * stuck. A port reset repairs that without a power cycle, and is the only
+ * software remedy for it.
+ *
+ * The reset returns the chip to its power-on state, so the sample rate,
+ * frequency, frequency correction, gain and direct sampling are re-applied
+ * from what the caller had set.
+ *
+ * \return 0 on success, negative on error. If the device re-enumerated and the
+ *         handle is no longer valid, -ENODEV is returned and the caller should
+ *         close and reopen it.
+ */
+int rtlsdr_reset(rtlsdr_dev_t *dev)
+{
+	int r;
+	int attempt;
+
+	if (!dev)
+		return -1;
+
+	/* no transfer may be in flight while the port is reset */
+	if (RTLSDR_INACTIVE != dev->async_status)
+		rtlsdr_cancel_async(dev);
+
+	r = libusb_reset_device(dev->devh);
+
+	if (r < 0) {
+		fprintf(stderr, "rtlsdr_reset: libusb_reset_device failed: %d\n", r);
+		return r;
+	}
+
+	/* the device re-enumerates: give it time to answer before writing again */
+	for (attempt = 0; attempt < 5; attempt++) {
+#ifdef _WIN32
+		Sleep(500);
+#else
+		usleep(500000);
+#endif
+		if (rtlsdr_write_reg(dev, USBB, USB_SYSCTL, 0x09, 1) >= 0)
+			break;
+	}
+
+	if (attempt >= 5) {
+		fprintf(stderr, "rtlsdr_reset: device did not answer after reset\n");
+		return -ENODEV;
+	}
+
+	/* the reset leaves the interface unclaimed */
+	libusb_release_interface(dev->devh, 0);
+
+	if (libusb_claim_interface(dev->devh, 0) < 0)
+		fprintf(stderr, "rtlsdr_reset: could not re-claim the interface\n");
+
+	dev->dev_lost = 0;
+
+	/* the chip is back to defaults: rebuild what the caller configured */
+	rtlsdr_init_baseband(dev);
+
+	if (dev->rate)
+		rtlsdr_set_sample_rate(dev, dev->rate);
+
+	if (dev->corr)
+		rtlsdr_set_freq_correction(dev, dev->corr);
+
+	if (dev->freq)
+		rtlsdr_set_center_freq(dev, dev->freq);
+
+	if (dev->direct_sampling)
+		rtlsdr_set_direct_sampling(dev, dev->direct_sampling);
+
+	if ((dev->tuner_type != RTLSDR_TUNER_UNKNOWN) && (dev->gain != 0))
+		rtlsdr_set_tuner_gain(dev, dev->gain);
+
+	return 0;
+}
+
 int rtlsdr_reset_buffer(rtlsdr_dev_t *dev)
 {
 	if (!dev)
