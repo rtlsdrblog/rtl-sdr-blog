@@ -900,6 +900,11 @@ int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
 	if (!dev || !dev->tuner)
 		return -1;
 
+	/* a lock seen by an earlier tune says nothing about this one: a tune that
+	 * fails before it reaches the PLL step - an out of range frequency, a bus
+	 * error - would otherwise go on reporting the previous lock as current */
+	dev->r82xx_p.has_lock = 0;
+
 	/* Get the last direct sampling status */
 	last_ds = rtlsdr_get_direct_sampling(dev);
 	if (last_ds < 0)
@@ -942,6 +947,23 @@ uint32_t rtlsdr_get_center_freq(rtlsdr_dev_t *dev)
 		return 0;
 
 	return dev->freq;
+}
+
+int rtlsdr_get_pll_locked(rtlsdr_dev_t *dev)
+{
+	if (!dev)
+		return -1;
+
+	/* Only the R820T, R820T2 and R828D report whether their PLL locked */
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	/* In direct sampling the tuner is bypassed: there is no PLL to lock, so
+	 * a lock state taken from it would be meaningless either way */
+	if (dev->direct_sampling)
+		return -2;
+
+	return dev->r82xx_p.has_lock ? 1 : 0;
 }
 
 int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
