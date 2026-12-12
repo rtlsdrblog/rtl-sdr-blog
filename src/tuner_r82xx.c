@@ -971,6 +971,10 @@ int r82xx_set_gain(struct r82xx_priv *priv, int set_manual_gain, int gain)
 {
 	int rc;
 
+	/* Remember the mode: r82xx_set_freq() re-asserts the VGA level on every
+	 * tune and has to know which level this mode selected. */
+	priv->gain_manual = set_manual_gain ? 1 : 0;
+
 	if (set_manual_gain) {
 		int i, total_gain = 0;
 		uint8_t mix_index = 0, lna_index = 0;
@@ -1040,20 +1044,14 @@ int r82xx_set_vga_gain(struct r82xx_priv *priv) {
 
 	int rc;
 
-	/* set fixed VGA gain based on frequency */
-	/* Disable for now. While it improves performance in some applications
-	   it appears to severely degrade performance in others */
-	/*if (priv->rf_freq > MHZ(1350)) {
-		rc = r82xx_write_reg_mask(priv, 0x0c, 0x0f, 0x9f); // Max 40.5 dB
-	}
-	else if (priv->rf_freq > MHZ(1000)) {
-		rc = r82xx_write_reg_mask(priv, 0x0c, 0x0b, 0x9f);
-	}
-	else {
-		rc = r82xx_write_reg_mask(priv, 0x0c, 0x08, 0x9f); // 16.3 dB
-	}*/
-
-	rc = r82xx_write_reg_mask(priv, 0x0c, 0x08, 0x9f); // 16.3 dB
+	/* Re-assert the VGA level that the current gain mode selected:
+	 * 0x08 (16.3 dB) for manual gain, 0x0b (26.5 dB) for tuner AUTO.
+	 * This used to write the manual level unconditionally, so the first
+	 * retune after rtlsdr_set_tuner_gain_mode(0) dropped AUTO's VGA by
+	 * about 10 dB until the application set the mode again.
+	 * A frequency-dependent VGA was tried here and removed: it helped some
+	 * applications and degraded others. */
+	rc = r82xx_write_reg_mask(priv, 0x0c, priv->gain_manual ? 0x08 : 0x0b, 0x9f);
 
 	return rc;
 }
@@ -1443,6 +1441,9 @@ int r82xx_init(struct r82xx_priv *priv)
 
 	/* TODO: R828D might need r82xx_xtal_check() */
 	priv->xtal_cap_sel = XTAL_HIGH_CAP_0P;
+	/* manual until the application selects otherwise, which is the level
+	 * this driver applied before the gain mode was tracked */
+	priv->gain_manual = 1;
 
 	/* Initialize registers */
 	rc = r82xx_write(priv, 0x05,
