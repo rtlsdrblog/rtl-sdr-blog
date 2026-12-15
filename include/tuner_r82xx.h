@@ -125,4 +125,9 @@ int r82xx_toggle_test(struct r82xx_priv *priv, int toggle);
 int r82xx_set_vga_gain(struct r82xx_priv *priv);
 int r82xx_set_dither(struct r82xx_priv *priv, int dither);
 
+int r82xx_read_reg(struct r82xx_priv *priv, uint8_t reg, uint8_t *val);
+int r82xx_write_reg_masked(struct r82xx_priv *priv, uint8_t reg, uint8_t val, uint8_t mask);
+int r82xx_read_block(struct r82xx_priv *priv, uint8_t reg, uint8_t *val, int len);
+int r82xx_write_reg_forced(struct r82xx_priv *priv, uint8_t reg, uint8_t val);
+
 #endif
