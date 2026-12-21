@@ -475,14 +475,20 @@ int rtlsdr_i2c_read(rtlsdr_dev_t *dev, uint8_t i2c_addr, uint8_t *buffer, int le
 uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t len)
 {
 	int r;
-	unsigned char data[2];
+	unsigned char data[2] = {0, 0};
 	uint16_t index = (block << 8);
 	uint16_t reg;
 
 	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
-	if (r < 0)
+	if (r < 0) {
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
+		return 0;
+	}
+	if (r < len) {
+		fprintf(stderr, "%s short read: %d of %u bytes\n", __FUNCTION__, r, len);
+		return 0;
+	}
 
 	reg = (data[1] << 8) | data[0];
 
@@ -514,7 +520,7 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
 uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint8_t len)
 {
 	int r;
-	unsigned char data[2];
+	unsigned char data[2] = {0, 0};
 
 	uint16_t index = page;
 	uint16_t reg;
@@ -522,8 +528,14 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
 
 	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
-	if (r < 0)
+	if (r < 0) {
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
+		return 0;
+	}
+	if (r < len) {
+		fprintf(stderr, "%s short read: %d of %u bytes\n", __FUNCTION__, r, len);
+		return 0;
+	}
 
 	reg = (data[1] << 8) | data[0];
 
@@ -2391,10 +2403,22 @@ int rtlsdr_r82xx_write_reg(rtlsdr_dev_t *dev, uint8_t reg, uint8_t val, uint8_t 
 
 int rtlsdr_rtl2832_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t reg, uint8_t *val)
 {
+	unsigned char data = 0;
+	uint16_t index = page;
+	uint16_t addr = (reg << 8) | 0x20;
+	int r;
+
 	if (!dev || !val)
 		return -1;
 
-	*val = (uint8_t) (rtlsdr_demod_read_reg(dev, page, reg, 1) & 0xff);
+	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, &data, 1, CTRL_TIMEOUT);
+	if (r != 1) {
+		if (r < 0)
+			fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
+		return -1;
+	}
+
+	*val = (uint8_t) data;
 	return 0;
 }
 

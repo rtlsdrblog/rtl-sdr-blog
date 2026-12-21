@@ -317,7 +317,13 @@ RTLSDR_API int rtlsdr_set_testmode(rtlsdr_dev_t *dev, int on);
  */
 RTLSDR_API int rtlsdr_set_agc_mode(rtlsdr_dev_t *dev, int on);
 
-/* Raw R820T/R828D register access for diagnostics */
+/*
+ * Raw R820T/R828D register access for diagnostics.
+ *
+ * R820T/R828D read mode always streams from register 0, so a block read starting
+ * above 0 reads R0..R(start_reg+len-1) internally and returns the requested tail.
+ * Requests past the register file (registers 0..29) fail with -1.
+ */
 RTLSDR_API int rtlsdr_r82xx_read_reg(rtlsdr_dev_t *dev, uint8_t reg, uint8_t *val);
 RTLSDR_API int rtlsdr_r82xx_write_reg(rtlsdr_dev_t *dev, uint8_t reg, uint8_t val, uint8_t mask);
 RTLSDR_API int rtlsdr_r82xx_read_block(rtlsdr_dev_t *dev, uint8_t start_reg, uint8_t *buf, int len);

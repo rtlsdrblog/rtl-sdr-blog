@@ -1474,21 +1474,36 @@ static int r82xx_gpio(struct r82xx_priv *priv, int enable)
  * Raw register access for diagnostics: lets an application read back what the
  * chip is actually programmed with, and poke individual fields. Used by SDRangel
  * to expose the AGC, VGA and detector settings that the normal gain API hides.
- */
-int r82xx_read_reg(struct r82xx_priv *priv, uint8_t reg, uint8_t *val)
-{
-	return r82xx_read(priv, reg, val, 1);
-}
-
-/*
+ *
  * Read mode of the R820T/R828D always streams from register 0 to the last one before
  * the STOP (datasheet "Read Mode": "transmission begins from core register 0 to final
- * register"), so a register cannot be addressed on its own. Reading len bytes from
- * register 0 therefore returns R0..R(len-1), each bit-reversed on the wire.
+ * register"), so the register address sent before a read is ignored by the chip.
+ * Reading a block starting at reg != 0 therefore has to read R0..R(reg+len-1) and
+ * return only the requested tail. Out-of-range requests fail instead of silently
+ * returning R0.
  */
 int r82xx_read_block(struct r82xx_priv *priv, uint8_t reg, uint8_t *val, int len)
 {
-	return r82xx_read(priv, reg, val, len);
+	uint8_t tmp[NUM_REGS];
+
+	if (!priv || !val || len <= 0 || reg >= NUM_REGS || len > NUM_REGS - reg)
+		return -1;
+
+	if (reg == 0)
+		return r82xx_read(priv, 0, val, len);
+
+	int rc = r82xx_read(priv, 0, tmp, reg + len);
+	if (rc < 0)
+		return rc;
+
+	/* r82xx_read() bit-reverses the wire bytes; the copy stays in logical form. */
+	memcpy(val, &tmp[reg], len);
+	return 0;
+}
+
+int r82xx_read_reg(struct r82xx_priv *priv, uint8_t reg, uint8_t *val)
+{
+	return r82xx_read_block(priv, reg, val, 1);
 }
 
 /*
