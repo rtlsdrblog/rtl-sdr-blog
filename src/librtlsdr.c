@@ -49,6 +49,12 @@
 #include "tuner_fc2580.h"
 #include "tuner_r82xx.h"
 
+#ifdef _WIN32
+static void rtlsdr_delay_ms(unsigned int ms) { Sleep(ms); }
+#else
+static void rtlsdr_delay_ms(unsigned int ms) { usleep(ms * 1000u); }
+#endif
+
 typedef struct rtlsdr_tuner_iface {
 	/* tuner interface */
 	int (*init)(void *);
@@ -405,12 +411,33 @@ enum blocks {
 	IICB			= 6,
 };
 
+/*
+ * Vendor control transfers can return LIBUSB_ERROR_PIPE (-9): the RTL2832U stalled
+ * endpoint zero. An EP0 STALL is self-clearing on the next SETUP packet, so one
+ * identical retry after a short settle is the correct recovery. Never retry more
+ * than once here: persistent failures must propagate to the caller instead of
+ * hammering a failing device.
+ */
+static int rtlsdr_ctrl_transfer(rtlsdr_dev_t *dev, uint8_t requestType, uint8_t request,
+				uint16_t value, uint16_t index, unsigned char *data,
+				uint16_t length, unsigned int timeout)
+{
+	int r = libusb_control_transfer(dev->devh, requestType, request, value, index,
+					data, length, timeout);
+	if (r == LIBUSB_ERROR_PIPE) {
+		rtlsdr_delay_ms(2);
+		r = libusb_control_transfer(dev->devh, requestType, request, value, index,
+					    data, length, timeout);
+	}
+	return r;
+}
+
 int rtlsdr_read_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t *array, uint8_t len)
 {
 	int r;
 	uint16_t index = (block << 8);
 
-	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, array, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_IN, 0, addr, index, array, len, CTRL_TIMEOUT);
 #if 0
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -423,7 +450,7 @@ int rtlsdr_write_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t 
 	int r;
 	uint16_t index = (block << 8) | 0x10;
 
-	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, array, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_OUT, 0, addr, index, array, len, CTRL_TIMEOUT);
 #if 0
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -479,7 +506,7 @@ uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_
 	uint16_t index = (block << 8);
 	uint16_t reg;
 
-	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -503,7 +530,7 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
 
 	data[1] = val & 0xff;
 
-	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -520,7 +547,7 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
 	uint16_t reg;
 	addr = (addr << 8) | 0x20;
 
-	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -544,7 +571,19 @@ int rtlsdr_demod_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint1
 
 	data[1] = val & 0xff;
 
+	/*
+	 * A demod write is committed by the dummy page 0x0a read. If the write
+	 * itself is refused with LIBUSB_ERROR_PIPE, perform that commit read and
+	 * retry the identical write once: the commit clears the EP0 STALL state
+	 * on the RTL2832U and the retry is known to succeed for transient stalls.
+	 * Do not loop; a persistent stall is returned to the caller.
+	 */
 	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
+	if (r == LIBUSB_ERROR_PIPE) {
+		rtlsdr_demod_read_reg(dev, 0x0a, 0x01, 1);
+		rtlsdr_delay_ms(2);
+		r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
+	}
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);

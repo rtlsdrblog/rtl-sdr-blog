@@ -71,6 +71,14 @@ RTLSDR_API int rtlsdr_open(rtlsdr_dev_t **dev, uint32_t index);
 
 RTLSDR_API int rtlsdr_close(rtlsdr_dev_t *dev);
 
+/*! \brief Put the tuner and RTL2832U demodulator/ADCs into standby without closing
+ *  the handle.  Useful before abandoning a handle after a USB fault so a dongle that
+ *  is still powered does not keep drawing full receiver current.
+ *  \param dev the device handle given by rtlsdr_open()
+ *  \return 0 on success, < 0 on error
+ */
+RTLSDR_API int rtlsdr_deinit_baseband(rtlsdr_dev_t *dev);
+
 /* configuration functions */
 
 /*!
