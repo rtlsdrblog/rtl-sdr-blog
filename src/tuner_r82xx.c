@@ -258,9 +258,6 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 {
 	int rc, size, pos = 0;
 
-	/* Store the shadow registers */
-	shadow_store(priv, reg, val, len);
-
 	do {
 		if (len > priv->cfg->max_i2c_msg_len - 1)
 			size = priv->cfg->max_i2c_msg_len - 1;
@@ -282,6 +279,8 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 			return -1;
 		}
 
+		/* Update the shadow only after this chunk actually reached the chip. */
+		shadow_store(priv, reg, &val[pos], size);
 		reg += size;
 		len -= size;
 		pos += size;
@@ -568,7 +567,10 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 	if (!(data[2] & 0x40)) {
 		fprintf(stderr, "[R82XX] PLL not locked!\n");
 		priv->has_lock = 0;
-		return 0;
+		/* Restore the post-lock autotune clock even on failure; otherwise the
+		 * next attempt starts with the 128 kHz acquisition setting left in R1A. */
+		r82xx_write_reg_mask(priv, 0x1a, 0x08, 0x08);
+		return -1;
 	}
 
 	priv->has_lock = 1;
@@ -1187,8 +1189,11 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 		goto err;
 
 	rc = r82xx_set_pll(priv, lo_freq);
-	if (rc < 0 || !priv->has_lock)
+	if (rc < 0 || !priv->has_lock) {
+		if (rc >= 0)
+			rc = -1;
 		goto err;
+	}
 
 	if (is_rtlsdr_blog_v4) {
 		/* determine if notch filters should be on or off notches are turned OFF
@@ -1447,6 +1452,8 @@ int r82xx_init(struct r82xx_priv *priv)
 	/* Initialize registers */
 	rc = r82xx_write(priv, 0x05,
 			 r82xx_init_array, sizeof(r82xx_init_array));
+	if (rc < 0)
+		goto err;
 
 	rc = r82xx_set_tv_standard(priv, 3, TUNER_DIGITAL_TV, 0);
 	if (rc < 0)
