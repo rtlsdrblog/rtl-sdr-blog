@@ -250,6 +250,10 @@ int r820t_set_bw(void *dev, int bw) {
 	r = rtlsdr_set_if_freq(devt, r);
 	if (r)
 		return r;
+	/* Setting bandwidth before the first tune must not retune with freq == 0
+	 * (which used to trigger auto direct-sampling and power down the tuner). */
+	if (devt->freq == 0)
+		return 0;
 	return rtlsdr_set_center_freq(devt, devt->freq);
 }
 
@@ -914,7 +918,9 @@ int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
 	* Also only enable auto switch if ds mode is 0 (aka None, or standard mode)
 	*/
 	if(dev->direct_sampling_mode == 0) {
-		dev->direct_sampling = (freq < 24000000 && dev->tuner_type == RTLSDR_TUNER_R820T && !rtlsdr_check_dongle_model(dev, "RTLSDRBlog", "Blog V4L")) ? 2 : 0;
+		/* freq == 0 means "not tuned yet" during sample-rate setup; do not treat it
+		 * as an HF request and put the tuner into direct sampling. */
+		dev->direct_sampling = (freq > 0 && freq < 24000000 && dev->tuner_type == RTLSDR_TUNER_R820T && !rtlsdr_check_dongle_model(dev, "RTLSDRBlog", "Blog V4L")) ? 2 : 0;
 	}
 
 	if (dev->direct_sampling) {
