@@ -1727,8 +1727,11 @@ found:
 	if(dev->force_bt)
 		rtlsdr_set_bias_tee(dev, 1);
 
-	if (dev->tuner->init)
+	if (dev->tuner->init) {
 		r = dev->tuner->init(dev);
+		if (r < 0)
+			goto err;
+	}
 
 	rtlsdr_set_i2c_repeater(dev, 0);
 

@@ -26,6 +26,17 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static void r82xx_delay_ms(unsigned int ms) { Sleep(ms); }
+#else
+#include <unistd.h>
+static void r82xx_delay_ms(unsigned int ms) { usleep(ms * 1000u); }
+#endif
+
 #include "rtlsdr_i2c.h"
 #include "tuner_r82xx.h"
 
@@ -426,7 +437,6 @@ static int r82xx_set_mux(struct r82xx_priv *priv, uint32_t freq)
 static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 {
 	int rc, i;
-	unsigned sleep_time = 10000;
 	uint64_t vco_freq;
 	uint32_t vco_fra;	/* VCO contribution by SDM (kHz) */
 	uint32_t vco_min = 1770000;
@@ -544,7 +554,7 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 		return rc;
 
 	for (i = 0; i < 2; i++) {
-//		usleep_range(sleep_time, sleep_time + 1000);
+		r82xx_delay_ms(10);
 
 		/* Check if PLL has locked */
 		rc = r82xx_read(priv, 0x00, data, 3);
@@ -720,7 +730,7 @@ static int r82xx_sysfreq_sel(struct r82xx_priv *priv, uint32_t freq,
 		if (rc < 0)
 			return rc;
 
-//		msleep(250);
+		r82xx_delay_ms(10);
 
 		/* write LNA TOP = 3 */
 		rc = r82xx_write_reg_mask(priv, 0x1d, 0x18, 0x38);
@@ -826,7 +836,7 @@ static int r82xx_set_tv_standard(struct r82xx_priv *priv,
 		rc = r82xx_write_reg_mask(priv, 0x1d, 0x00, 0x38);
 		if (rc < 0)
 			return rc;
-//		usleep_range(1000, 2000);
+		r82xx_delay_ms(1);
 	}
 	priv->int_freq = if_khz * 1000;
 
@@ -860,7 +870,7 @@ static int r82xx_set_tv_standard(struct r82xx_priv *priv,
 			if (rc < 0)
 				return rc;
 
-//			usleep_range(1000, 2000);
+			r82xx_delay_ms(1);
 
 			/* Stop Trigger */
 			rc = r82xx_write_reg_mask(priv, 0x0b, 0x00, 0x10);
@@ -1412,7 +1422,7 @@ static int r82xx_xtal_check(struct r82xx_priv *priv)
 		if (rc < 0)
 			return rc;
 
-//		usleep_range(5000, 6000);
+		r82xx_delay_ms(5);
 
 		rc = r82xx_read(priv, 0x00, data, sizeof(data));
 		if (rc < 0)
