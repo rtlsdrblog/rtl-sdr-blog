@@ -937,18 +937,6 @@ static int r82xx_set_tv_standard(struct r82xx_priv *priv,
 	return 0;
 }
 
-static int r82xx_read_gain(struct r82xx_priv *priv)
-{
-	uint8_t data[4];
-	int rc;
-
-	rc = r82xx_read(priv, 0x00, data, sizeof(data));
-	if (rc < 0)
-		return rc;
-
-	return ((data[3] & 0x0f) << 1) + ((data[3] & 0xf0) >> 4);
-}
-
 /* measured with a Racal 6103E GSM test set at 928 MHz with -60 dBm
  * input power, for raw results see:
  * http://steve-m.de/projects/rtl-sdr/gain_measurement/r820t/
@@ -966,6 +954,55 @@ static const int r82xx_lna_gain_steps[]  = {
 static const int r82xx_mixer_gain_steps[]  = {
 	0, 5, 10, 10, 19, 9, 10, 25, 17, 10, 8, 16, 13, 6, 3, -8
 };
+
+/*
+ * Live AGC gain readback. Register R3 (RF_INDICATOR, read-only) carries the
+ * step indices the internal AGC state machines have selected:
+ *   R3[3:0] = LNA gain index (0..15)
+ *   R3[7:4] = Mixer gain index (0..15)
+ * The indices are not linear in dB, so the gain comes from the same measured
+ * cumulative step tables r82xx_set_gain() uses.
+ */
+static int r82xx_gain_tenths_db(const int *steps, int index)
+{
+	int i;
+	int total = 0;
+
+	for (i = 1; i <= index; i++)
+		total += steps[i];
+
+	return total;
+}
+
+int r82xx_decode_agc_gain(uint8_t r3, r82xx_agc_gain_t *gain)
+{
+	if (!gain)
+		return -1;
+
+	gain->lna_index = r3 & 0x0f;
+	gain->mixer_index = (r3 >> 4) & 0x0f;
+	gain->lna_gain_tenths_db = r82xx_gain_tenths_db(r82xx_lna_gain_steps, gain->lna_index);
+	gain->mixer_gain_tenths_db = r82xx_gain_tenths_db(r82xx_mixer_gain_steps, gain->mixer_index);
+	gain->total_gain_tenths_db = gain->lna_gain_tenths_db + gain->mixer_gain_tenths_db;
+
+	return 0;
+}
+
+int r82xx_read_agc_gain(struct r82xx_priv *priv, r82xx_agc_gain_t *gain)
+{
+	uint8_t data[4];
+	int rc;
+
+	if (!priv || !gain)
+		return -1;
+
+	/* R3 is the fourth read-only status register; read mode streams from R0. */
+	rc = r82xx_read(priv, 0x00, data, sizeof(data));
+	if (rc < 0)
+		return rc;
+
+	return r82xx_decode_agc_gain(data[3], gain);
+}
 
 int r82xx_set_gain(struct r82xx_priv *priv, int set_manual_gain, int gain)
 {

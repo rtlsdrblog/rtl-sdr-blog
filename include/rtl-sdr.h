@@ -329,6 +329,33 @@ RTLSDR_API int rtlsdr_r82xx_write_reg(rtlsdr_dev_t *dev, uint8_t reg, uint8_t va
 RTLSDR_API int rtlsdr_r82xx_read_block(rtlsdr_dev_t *dev, uint8_t start_reg, uint8_t *buf, int len);
 RTLSDR_API int rtlsdr_r82xx_write_reg_forced(rtlsdr_dev_t *dev, uint8_t reg, uint8_t val);
 
+/*
+ * R820T/R828D live AGC gain readback (read-only register R3, RF_INDICATOR).
+ *
+ * While the internal hardware AGC is driving a stage, R3 reports the gain step
+ * index the AGC state machine has selected:
+ *   R3[3:0] = LNA gain index   (0..15)
+ *   R3[7:4] = Mixer gain index (0..15)
+ * The indices are not linear in dB. lna_gain_tenths_db and mixer_gain_tenths_db
+ * come from the measured step tables r82xx_set_gain() uses (cumulative, tenths
+ * of dB); total_gain_tenths_db is their sum. The readback is only meaningful
+ * while the internal AGC is running for that stage (R5[4] LNA auto, R7[4]
+ * mixer auto, R0F[1] internal AGC clock on, R6[7] PWD_PDET1 on); in manual mode
+ * R3 does not track the manual gain indices.
+ */
+typedef struct rtlsdr_r82xx_gain {
+	uint8_t lna_index;
+	uint8_t mixer_index;
+	int lna_gain_tenths_db;
+	int mixer_gain_tenths_db;
+	int total_gain_tenths_db;
+} rtlsdr_r82xx_gain_t;
+
+/* Decode one R3 (RF_INDICATOR) value without touching the device. */
+RTLSDR_API int rtlsdr_r82xx_decode_gain(uint8_t r3, rtlsdr_r82xx_gain_t *gain);
+/* Read R3 from the tuner (one I2C block read R0..R3) and decode it. */
+RTLSDR_API int rtlsdr_r82xx_read_gain(rtlsdr_dev_t *dev, rtlsdr_r82xx_gain_t *gain);
+
 /* Raw RTL2832U demodulator register access (page, register, 8-bit value) */
 RTLSDR_API int rtlsdr_rtl2832_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t reg, uint8_t *val);
 RTLSDR_API int rtlsdr_rtl2832_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t reg, uint8_t val);

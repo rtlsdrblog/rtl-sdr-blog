@@ -2401,6 +2401,54 @@ int rtlsdr_r82xx_write_reg(rtlsdr_dev_t *dev, uint8_t reg, uint8_t val, uint8_t 
 	return rc < 0 ? -1 : 0;
 }
 
+int rtlsdr_r82xx_decode_gain(uint8_t r3, rtlsdr_r82xx_gain_t *gain)
+{
+	r82xx_agc_gain_t g;
+	int rc;
+
+	if (!gain)
+		return -1;
+
+	rc = r82xx_decode_agc_gain(r3, &g);
+	if (rc < 0)
+		return -1;
+
+	gain->lna_index = g.lna_index;
+	gain->mixer_index = g.mixer_index;
+	gain->lna_gain_tenths_db = g.lna_gain_tenths_db;
+	gain->mixer_gain_tenths_db = g.mixer_gain_tenths_db;
+	gain->total_gain_tenths_db = g.total_gain_tenths_db;
+
+	return 0;
+}
+
+int rtlsdr_r82xx_read_gain(rtlsdr_dev_t *dev, rtlsdr_r82xx_gain_t *gain)
+{
+	r82xx_agc_gain_t g;
+	int rc;
+
+	if (!dev || !gain)
+		return -1;
+
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	rtlsdr_set_i2c_repeater(dev, 1);
+	rc = r82xx_read_agc_gain(&dev->r82xx_p, &g);
+	rtlsdr_set_i2c_repeater(dev, 0);
+
+	if (rc < 0)
+		return -1;
+
+	gain->lna_index = g.lna_index;
+	gain->mixer_index = g.mixer_index;
+	gain->lna_gain_tenths_db = g.lna_gain_tenths_db;
+	gain->mixer_gain_tenths_db = g.mixer_gain_tenths_db;
+	gain->total_gain_tenths_db = g.total_gain_tenths_db;
+
+	return 0;
+}
+
 int rtlsdr_rtl2832_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t reg, uint8_t *val)
 {
 	unsigned char data = 0;
