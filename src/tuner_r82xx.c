@@ -428,12 +428,10 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 {
 	int rc, i;
 	unsigned sleep_time = 10000;
-	uint64_t vco_freq;
-	uint32_t vco_fra;	/* VCO contribution by SDM (kHz) */
+	uint64_t vco_freq, vco_div;
 	uint32_t vco_min = 1770000;
 	uint32_t vco_max = vco_min * 2;
-	uint32_t freq_khz, pll_ref, pll_ref_khz;
-	uint16_t n_sdm = 2;
+	uint32_t freq_khz, pll_ref;
 	uint16_t sdm = 0;
 	uint8_t mix_div = 2;
 	uint8_t div_buf = 0;
@@ -448,7 +446,6 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 	/* Frequency in kHz */
 	freq_khz = (freq + 500) / 1000;
 	pll_ref = priv->cfg->xtal;
-	pll_ref_khz = (priv->cfg->xtal + 500) / 1000;
 
 	rc = r82xx_write_reg_mask(priv, 0x10, refdiv2, 0x10);
 	if (rc < 0)
@@ -500,13 +497,22 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 		return rc;
 
 	vco_freq = (uint64_t)freq * (uint64_t)mix_div;
-	nint = vco_freq / (2 * pll_ref);
-	vco_fra = (vco_freq - 2 * pll_ref * nint) / 1000;
+	/* Round the 16-bit SDM fraction instead of the old integer-kHz loop. */
+	vco_div = ((uint64_t)pll_ref + (uint64_t)65536 * vco_freq) / (2ULL * pll_ref);
+	nint = (uint8_t)(vco_div >> 16);
+	sdm = (uint16_t)(vco_div & 0xffff);
 
 	if (nint > ((128 / vco_power_ref) - 1)) {
 		fprintf(stderr, "[R82XX] No valid PLL values for %u Hz!\n", freq);
 		return -1;
 	}
+
+	priv->pll_nint = nint;
+	priv->pll_sdm = sdm;
+	priv->pll_mix_div = mix_div;
+	priv->pll_ref_hz = pll_ref;
+	priv->pll_lo_freq_hz = freq;
+	priv->pll_int_freq_hz = priv->int_freq;
 
 	ni = (nint - 13) / 4;
 	si = nint - 4 * ni - 13;
@@ -516,7 +522,7 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 		return rc;
 
 	/* pw_sdm */
-	if (!vco_fra)
+	if (!sdm)
 		val = 0x08;
 	else
 		val = 0x00;
@@ -525,17 +531,6 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 	rc = r82xx_write_reg_mask(priv, 0x12, val | dither_bit, 0x18);
 	if (rc < 0)
 		return rc;
-
-	/* sdm calculator */
-	while (vco_fra > 1) {
-		if (vco_fra > (2 * pll_ref_khz / n_sdm)) {
-			sdm = sdm + 32768 / (n_sdm / 2);
-			vco_fra = vco_fra - 2 * pll_ref_khz / n_sdm;
-			if (n_sdm >= 0x8000)
-				break;
-		}
-		n_sdm <<= 1;
-	}
 
 	rc = r82xx_write_reg(priv, 0x16, sdm >> 8);
 	if (rc < 0)
