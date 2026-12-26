@@ -1016,6 +1016,21 @@ int rtlsdr_get_center_freq_error(rtlsdr_dev_t *dev, double *error_hz)
 	return 0;
 }
 
+int rtlsdr_get_if_freq_reg(rtlsdr_dev_t *dev, int32_t *word)
+{
+	if (!dev || !word)
+		return -1;
+
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	if (dev->direct_sampling)
+		return -2;
+
+	*word = dev->if_freq_reg;
+	return 0;
+}
+
 int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
 {
 	int r = 0;

@@ -194,6 +194,19 @@ RTLSDR_API int rtlsdr_get_pll_locked(rtlsdr_dev_t *dev);
 RTLSDR_API int rtlsdr_get_center_freq_error(rtlsdr_dev_t *dev, double *error_hz);
 
 /*!
+ * Get the programmed RTL2832U IF NCO register word.
+ *
+ * The word is the signed 22-bit two's-complement value written to page 1
+ * registers 0x19[5:0], 0x1A and 0x1B. It changes when the IF is reprogrammed or
+ * when rtlsdr_rtl2832_write_reg() writes those registers.
+ *
+ * \param dev the device handle given by rtlsdr_open()
+ * \param word receives the signed 22-bit IF NCO word
+ * \return 0 on success, -1 if not applicable, -2 in direct sampling
+ */
+RTLSDR_API int rtlsdr_get_if_freq_reg(rtlsdr_dev_t *dev, int32_t *word);
+
+/*!
  * Set the frequency correction value for the device.
  *
  * \param dev the device handle given by rtlsdr_open()
