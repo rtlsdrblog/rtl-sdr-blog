@@ -178,6 +178,22 @@ RTLSDR_API uint32_t rtlsdr_get_center_freq(rtlsdr_dev_t *dev);
 RTLSDR_API int rtlsdr_get_pll_locked(rtlsdr_dev_t *dev);
 
 /*!
+ * Get the programmed LO/IF frequency error of the last tune, in Hz.
+ *
+ * Positive means the device is tuned above the requested center frequency.
+ * Computed from the frequency actually programmed into the R820T/R828D PLL
+ * (nint, sdm, mix_div using the corrected tuner reference) and the RTL2832U
+ * IF DDC, minus the requested center frequency. Includes the measured +1/4
+ * SDM step offset when sdm != 0. Crystal drift and ppm calibration residual
+ * are not included.
+ *
+ * \param dev the device handle given by rtlsdr_open()
+ * \param error_hz receives the error in Hz
+ * \return 0 on success, -1 if not applicable/not tuned, -2 in direct sampling
+ */
+RTLSDR_API int rtlsdr_get_center_freq_error(rtlsdr_dev_t *dev, double *error_hz);
+
+/*!
  * Set the frequency correction value for the device.
  *
  * \param dev the device handle given by rtlsdr_open()

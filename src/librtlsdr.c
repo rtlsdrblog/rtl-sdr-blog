@@ -112,6 +112,7 @@ struct rtlsdr_dev {
 	uint32_t offs_freq; /* Hz */
 	int corr; /* ppm */
 	int gain; /* tenth dB */
+	int32_t if_freq_reg; /* programmed RTL2832 IF NCO value */
 	struct e4k_state e4k_s;
 	struct r82xx_config r82xx_c;
 	struct r82xx_priv r82xx_p;
@@ -717,6 +718,9 @@ static int rtlsdr_set_if_freq(rtlsdr_dev_t *dev, uint32_t freq)
 	tmp = if_freq & 0xff;
 	r |= rtlsdr_demod_write_reg(dev, 1, 0x1b, tmp, 1);
 
+	if (!r)
+		dev->if_freq_reg = if_freq;
+
 	return r;
 }
 
@@ -964,6 +968,52 @@ int rtlsdr_get_pll_locked(rtlsdr_dev_t *dev)
 		return -2;
 
 	return dev->r82xx_p.has_lock ? 1 : 0;
+}
+
+int rtlsdr_get_center_freq_error(rtlsdr_dev_t *dev, double *error_hz)
+{
+	uint32_t rtl_xtal;
+	const struct r82xx_priv *priv;
+	double sdm_step_hz, actual_lo_hz, ddc_shift_hz;
+
+	if (!dev || !error_hz)
+		return -1;
+
+	/* Only the R820T/R828D use this PLL/IF path. */
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	/* In direct sampling the tuner and its IF DDC are bypassed. */
+	if (dev->direct_sampling)
+		return -2;
+
+	if (!dev->freq)
+		return -1;
+
+	priv = &dev->r82xx_p;
+	if (!priv->pll_mix_div || !priv->pll_ref_hz || !priv->pll_lo_freq_hz)
+		return -1;
+
+	if (rtlsdr_get_xtal_freq(dev, &rtl_xtal, NULL))
+		return -1;
+
+	/* Actual programmed LO from the rounded SDM divider. The chip sits a
+	 * measured +1/4 SDM step high when the fractional part is non-zero. */
+	sdm_step_hz = 2.0 * (double)priv->pll_ref_hz / (65536.0 * (double)priv->pll_mix_div);
+	actual_lo_hz = 2.0 * (double)priv->pll_ref_hz
+			* ((double)priv->pll_nint + (double)priv->pll_sdm / 65536.0)
+			/ (double)priv->pll_mix_div;
+	if (priv->pll_sdm)
+		actual_lo_hz += sdm_step_hz / 4.0;
+
+	/* Programmed RTL2832 IF NCO shift (signed, normally negative). */
+	ddc_shift_hz = (double)dev->if_freq_reg * (double)rtl_xtal / 4194304.0;
+
+	/* Requested center = lo_freq - upconvert - int_freq, so the upconvert
+	 * offset cancels when comparing against the actual LO + IF DDC. */
+	*error_hz = actual_lo_hz - (double)priv->pll_lo_freq_hz
+			+ (double)priv->pll_int_freq_hz + ddc_shift_hz;
+	return 0;
 }
 
 int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)

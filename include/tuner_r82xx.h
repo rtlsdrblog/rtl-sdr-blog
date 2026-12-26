@@ -96,6 +96,14 @@ struct r82xx_priv {
 	 * 1: dithering disabled, for exact/repeatable tuning. */
 	int				disable_dither;
 
+	/* Last PLL programming, kept for actual-frequency reporting. */
+	uint8_t				pll_nint;
+	uint16_t			pll_sdm;
+	uint8_t				pll_mix_div;
+	uint32_t			pll_ref_hz;
+	uint32_t			pll_lo_freq_hz;
+	uint32_t			pll_int_freq_hz;
+
 	void *rtl_dev;
 };
 

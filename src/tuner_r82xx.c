@@ -507,6 +507,13 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 		return -1;
 	}
 
+	priv->pll_nint = nint;
+	priv->pll_sdm = sdm;
+	priv->pll_mix_div = mix_div;
+	priv->pll_ref_hz = pll_ref;
+	priv->pll_lo_freq_hz = freq;
+	priv->pll_int_freq_hz = priv->int_freq;
+
 	ni = (nint - 13) / 4;
 	si = nint - 4 * ni - 13;
 
