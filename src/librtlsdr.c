@@ -49,6 +49,35 @@
 #include "tuner_fc2580.h"
 #include "tuner_r82xx.h"
 
+#ifdef _WIN32
+static void rtlsdr_delay_ms(unsigned int ms) { Sleep(ms); }
+#else
+static void rtlsdr_delay_ms(unsigned int ms) { usleep(ms * 1000u); }
+#endif
+
+/*
+ * Number of submitted async transfers whose final completion callback has not
+ * run yet. Updated from transfer callbacks (which may run on any thread that
+ * handles libusb events) and read by rtlsdr_read_async() before freeing them.
+ */
+static long rtlsdr_atomic_add(volatile long *value, long delta)
+{
+#ifdef _WIN32
+	return InterlockedExchangeAdd(value, delta) + delta;
+#else
+	return __sync_add_and_fetch(value, delta);
+#endif
+}
+
+static long rtlsdr_atomic_read(volatile long *value)
+{
+#ifdef _WIN32
+	return InterlockedCompareExchange(value, 0, 0);
+#else
+	return __sync_add_and_fetch(value, 0);
+#endif
+}
+
 typedef struct rtlsdr_tuner_iface {
 	/* tuner interface */
 	int (*init)(void *);
@@ -97,6 +126,7 @@ struct rtlsdr_dev {
 	void *cb_ctx;
 	enum rtlsdr_async_status async_status;
 	int async_cancel;
+	volatile long xfer_active;
 	int use_zerocopy;
 	/* rtl demod context */
 	uint32_t rate; /* Hz */
@@ -405,12 +435,33 @@ enum blocks {
 	IICB			= 6,
 };
 
+/*
+ * Vendor control transfers can return LIBUSB_ERROR_PIPE (-9): the RTL2832U stalled
+ * endpoint zero. An EP0 STALL is self-clearing on the next SETUP packet, so one
+ * identical retry after a short settle is the correct recovery. Never retry more
+ * than once here: persistent failures must propagate to the caller instead of
+ * hammering a failing device.
+ */
+static int rtlsdr_ctrl_transfer(rtlsdr_dev_t *dev, uint8_t requestType, uint8_t request,
+				uint16_t value, uint16_t index, unsigned char *data,
+				uint16_t length, unsigned int timeout)
+{
+	int r = libusb_control_transfer(dev->devh, requestType, request, value, index,
+					data, length, timeout);
+	if (r == LIBUSB_ERROR_PIPE) {
+		rtlsdr_delay_ms(2);
+		r = libusb_control_transfer(dev->devh, requestType, request, value, index,
+					    data, length, timeout);
+	}
+	return r;
+}
+
 int rtlsdr_read_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t *array, uint8_t len)
 {
 	int r;
 	uint16_t index = (block << 8);
 
-	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, array, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_IN, 0, addr, index, array, len, CTRL_TIMEOUT);
 #if 0
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -423,7 +474,7 @@ int rtlsdr_write_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t 
 	int r;
 	uint16_t index = (block << 8) | 0x10;
 
-	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, array, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_OUT, 0, addr, index, array, len, CTRL_TIMEOUT);
 #if 0
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -479,7 +530,7 @@ uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_
 	uint16_t index = (block << 8);
 	uint16_t reg;
 
-	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -503,7 +554,7 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
 
 	data[1] = val & 0xff;
 
-	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -520,7 +571,7 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
 	uint16_t reg;
 	addr = (addr << 8) | 0x20;
 
-	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
+	r = rtlsdr_ctrl_transfer(dev, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -544,7 +595,19 @@ int rtlsdr_demod_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint1
 
 	data[1] = val & 0xff;
 
+	/*
+	 * A demod write is committed by the dummy page 0x0a read. If the write
+	 * itself is refused with LIBUSB_ERROR_PIPE, perform that commit read and
+	 * retry the identical write once: the commit clears the EP0 STALL state
+	 * on the RTL2832U and the retry is known to succeed for transient stalls.
+	 * Do not loop; a persistent stall is returned to the caller.
+	 */
 	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
+	if (r == LIBUSB_ERROR_PIPE) {
+		rtlsdr_demod_read_reg(dev, 0x0a, 0x01, 1);
+		rtlsdr_delay_ms(2);
+		r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, data, len, CTRL_TIMEOUT);
+	}
 
 	if (r < 0)
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
@@ -1809,13 +1872,22 @@ int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
 static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
 {
 	rtlsdr_dev_t *dev = (rtlsdr_dev_t *)xfer->user_data;
+	int r;
 
 	if (LIBUSB_TRANSFER_COMPLETED == xfer->status) {
 		if (dev->cb)
 			dev->cb(xfer->buffer, xfer->actual_length, dev->cb_ctx);
 
-		libusb_submit_transfer(xfer); /* resubmit transfer */
-		dev->xfer_errors = 0;
+		if (RTLSDR_RUNNING == dev->async_status) {
+			r = libusb_submit_transfer(xfer); /* resubmit transfer */
+			if (r >= 0) {
+				dev->xfer_errors = 0;
+				return; /* still an active submitted transfer */
+			}
+			fprintf(stderr, "Failed to resubmit transfer: %d\n", r);
+			dev->dev_lost = 1;
+			rtlsdr_cancel_async(dev);
+		}
 	} else if (LIBUSB_TRANSFER_CANCELLED != xfer->status) {
 #ifndef _WIN32
 		if (LIBUSB_TRANSFER_ERROR == xfer->status)
@@ -1832,6 +1904,9 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
 		}
 #endif
 	}
+
+	/* This transfer is no longer submitted: safe for libusb_free_transfer(). */
+	rtlsdr_atomic_add(&dev->xfer_active, -1);
 }
 
 int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx)
@@ -1962,9 +2037,9 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 {
 	unsigned int i;
 	int r = 0;
+	int error = 0;
 	struct timeval tv = { 1, 0 };
-	struct timeval zerotv = { 0, 0 };
-	enum rtlsdr_async_status next_status = RTLSDR_INACTIVE;
+	struct timeval reap_tv = { 0, 10000 };
 
 	if (!dev)
 		return -1;
@@ -1974,6 +2049,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 
 	dev->async_status = RTLSDR_RUNNING;
 	dev->async_cancel = 0;
+	dev->xfer_active = 0;
 
 	dev->cb = cb;
 	dev->cb_ctx = ctx;
@@ -2000,73 +2076,69 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 					  (void *)dev,
 					  BULK_TIMEOUT);
 
+		/* Count the transfer before submission: a completion callback may
+		 * run on another event-handling thread before submit returns. */
+		rtlsdr_atomic_add(&dev->xfer_active, 1);
 		r = libusb_submit_transfer(dev->xfer[i]);
 		if (r < 0) {
+			rtlsdr_atomic_add(&dev->xfer_active, -1);
 			fprintf(stderr, "Failed to submit transfer %i\n"
 					"Please increase your allowed " 
 					"usbfs buffer size with the "
 					"following command:\n"
 					"echo 0 > /sys/module/usbcore"
 					"/parameters/usbfs_memory_mb\n", i);
+			error = r;
 			dev->async_status = RTLSDR_CANCELING;
 			break;
 		}
 	}
 
-	while (RTLSDR_INACTIVE != dev->async_status) {
+	while (RTLSDR_RUNNING == dev->async_status) {
 		r = libusb_handle_events_timeout_completed(dev->ctx, &tv,
 							   &dev->async_cancel);
 		if (r < 0) {
 			/*fprintf(stderr, "handle_events returned: %d\n", r);*/
 			if (r == LIBUSB_ERROR_INTERRUPTED) /* stray signal */
 				continue;
+			error = r;
 			break;
 		}
+	}
 
-		if (RTLSDR_CANCELING == dev->async_status) {
-			next_status = RTLSDR_INACTIVE;
-
-			if (!dev->xfer)
-				break;
-
-			for(i = 0; i < dev->xfer_buf_num; ++i) {
-				if (!dev->xfer[i])
-					continue;
-
-				if (LIBUSB_TRANSFER_CANCELLED !=
-						dev->xfer[i]->status) {
-					r = libusb_cancel_transfer(dev->xfer[i]);
-					/* handle events after canceling
-					 * to allow transfer status to
-					 * propagate */
-#ifdef _WIN32
-					Sleep(1);
-#endif
-					libusb_handle_events_timeout_completed(dev->ctx,
-									       &zerotv, NULL);
-					if (r < 0)
-						continue;
-
-					next_status = RTLSDR_CANCELING;
-				}
+	/*
+	 * Reap every submitted transfer before freeing any of them. A transfer
+	 * that is still in flight, cancelling, or queued in libusb's completed
+	 * list still has a live usbi_transfer; freeing it there leaves libusb to
+	 * lock a freed critical section on the next handle_events() call (seen
+	 * after USB errors as a crash in windows_handle_transfer_completion /
+	 * RtlpWaitOnCriticalSection). Waiting for the final callbacks here also
+	 * covers a transfer that was resubmitting while the stream was cancelled.
+	 */
+	if (dev->xfer) {
+		dev->async_status = RTLSDR_CANCELING;
+		dev->async_cancel = 1;
+		while (rtlsdr_atomic_read(&dev->xfer_active) > 0) {
+			for (i = 0; i < dev->xfer_buf_num; ++i) {
+				if (dev->xfer[i])
+					libusb_cancel_transfer(dev->xfer[i]);
 			}
-
-			if (dev->dev_lost || RTLSDR_INACTIVE == next_status) {
-				/* handle any events that still need to
-				 * be handled before exiting after we
-				 * just cancelled all transfers */
-				libusb_handle_events_timeout_completed(dev->ctx,
-								       &zerotv, NULL);
-				break;
-			}
+			r = libusb_handle_events_timeout_completed(dev->ctx,
+								   &reap_tv, NULL);
+			if (r < 0 && r != LIBUSB_ERROR_INTERRUPTED)
+				rtlsdr_delay_ms(1);
 		}
 	}
 
 	_rtlsdr_free_async_buffers(dev);
 
-	dev->async_status = next_status;
+	dev->async_status = RTLSDR_INACTIVE;
 
-	return r;
+	if (error < 0)
+		return error;
+	if (dev->dev_lost)
+		return LIBUSB_ERROR_IO;
+	return 0;
 }
 
 int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
