@@ -969,6 +969,7 @@ int rtlsdr_get_pll_locked(rtlsdr_dev_t *dev)
 int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
 {
 	int r = 0;
+	int previous;
 
 	if (!dev)
 		return -1;
@@ -976,17 +977,30 @@ int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
 	if (dev->corr == ppm)
 		return -2;
 
+	previous = dev->corr;
 	dev->corr = ppm;
 
 	r |= rtlsdr_set_sample_freq_correction(dev, ppm);
 
 	/* read corrected clock value into e4k and r82xx structure */
 	if (rtlsdr_get_xtal_freq(dev, NULL, &dev->e4k_s.vco.fosc) ||
-	    rtlsdr_get_xtal_freq(dev, NULL, &dev->r82xx_c.xtal))
+	    rtlsdr_get_xtal_freq(dev, NULL, &dev->r82xx_c.xtal)) {
+		dev->corr = previous;
 		return -3;
+	}
 
 	if (dev->freq) /* retune to apply new correction value */
 		r |= rtlsdr_set_center_freq(dev, dev->freq);
+
+	/* Report only the correction that is actually programmed: a failed
+	 * retune leaves the tuner on the previous value, and the getter used to
+	 * return the new one anyway. */
+	if (r) {
+		dev->corr = previous;
+		rtlsdr_set_sample_freq_correction(dev, previous);
+		rtlsdr_get_xtal_freq(dev, NULL, &dev->e4k_s.vco.fosc);
+		rtlsdr_get_xtal_freq(dev, NULL, &dev->r82xx_c.xtal);
+	}
 
 	return r;
 }

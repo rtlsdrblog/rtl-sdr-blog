@@ -86,6 +86,11 @@ struct r82xx_priv {
 	int				has_lock;
 	int				init_done;
 
+	/* Gain mode as last applied by r82xx_set_gain(): 1 manual, 0 tuner AUTO.
+	 * r82xx_set_freq() re-asserts the VGA level on every tune and must use the
+	 * level this mode selected, not the manual default. */
+	int				gain_manual;
+
 	/* Store current mode */
 	uint32_t			delsys;
 	enum r82xx_tuner_type		type;
