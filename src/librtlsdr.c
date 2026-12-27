@@ -475,14 +475,20 @@ int rtlsdr_i2c_read(rtlsdr_dev_t *dev, uint8_t i2c_addr, uint8_t *buffer, int le
 uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t len)
 {
 	int r;
-	unsigned char data[2];
+	unsigned char data[2] = {0, 0};
 	uint16_t index = (block << 8);
 	uint16_t reg;
 
 	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
-	if (r < 0)
+	if (r < 0) {
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
+		return 0;
+	}
+	if (r < len) {
+		fprintf(stderr, "%s short read: %d of %u bytes\n", __FUNCTION__, r, len);
+		return 0;
+	}
 
 	reg = (data[1] << 8) | data[0];
 
@@ -514,7 +520,7 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
 uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint8_t len)
 {
 	int r;
-	unsigned char data[2];
+	unsigned char data[2] = {0, 0};
 
 	uint16_t index = page;
 	uint16_t reg;
@@ -522,8 +528,14 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
 
 	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
 
-	if (r < 0)
+	if (r < 0) {
 		fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
+		return 0;
+	}
+	if (r < len) {
+		fprintf(stderr, "%s short read: %d of %u bytes\n", __FUNCTION__, r, len);
+		return 0;
+	}
 
 	reg = (data[1] << 8) | data[0];
 
@@ -2309,4 +2321,159 @@ int rtlsdr_set_gpio_status(rtlsdr_dev_t *dev, int *status)
 
 	*status = r;
 	return 0;
+}
+
+/*
+ * Raw R820T/R828D register access. Only meaningful for the R820T/R828D tuners,
+ * which is where the AGC, VGA and detector settings live.
+ *
+ * The R820T/R828D sits behind the RTL2832's I2C repeater. Every library tuner
+ * call opens and closes it (see rtlsdr_set_center_freq and rtlsdr_set_tuner_gain);
+ * a raw transfer without it is addressed to the RTL2832 demodulator instead,
+ * which corrupts the demodulator's own registers and leaves the receiver deaf
+ * and stuck on one frequency.
+ */
+int rtlsdr_r82xx_read_reg(rtlsdr_dev_t *dev, uint8_t reg, uint8_t *val)
+{
+	int rc;
+
+	if (!dev || !val)
+		return -1;
+
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	rtlsdr_set_i2c_repeater(dev, 1);
+	rc = r82xx_read_reg(&dev->r82xx_p, reg, val);
+	rtlsdr_set_i2c_repeater(dev, 0);
+
+	return rc < 0 ? -1 : 0;
+}
+
+int rtlsdr_r82xx_write_reg_forced(rtlsdr_dev_t *dev, uint8_t reg, uint8_t val)
+{
+	int rc;
+
+	if (!dev)
+		return -1;
+
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	rtlsdr_set_i2c_repeater(dev, 1);
+	rc = r82xx_write_reg_forced(&dev->r82xx_p, reg, val);
+	rtlsdr_set_i2c_repeater(dev, 0);
+
+	return rc < 0 ? -1 : 0;
+}
+
+int rtlsdr_r82xx_read_block(rtlsdr_dev_t *dev, uint8_t start_reg, uint8_t *buf, int len)
+{
+	int rc;
+
+	if (!dev || !buf || len <= 0)
+		return -1;
+
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	rtlsdr_set_i2c_repeater(dev, 1);
+	rc = r82xx_read_block(&dev->r82xx_p, start_reg, buf, len);
+	rtlsdr_set_i2c_repeater(dev, 0);
+
+	return rc < 0 ? -1 : 0;
+}
+
+int rtlsdr_r82xx_write_reg(rtlsdr_dev_t *dev, uint8_t reg, uint8_t val, uint8_t mask)
+{
+	int rc;
+
+	if (!dev)
+		return -1;
+
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	rtlsdr_set_i2c_repeater(dev, 1);
+	rc = r82xx_write_reg_masked(&dev->r82xx_p, reg, val, mask);
+	rtlsdr_set_i2c_repeater(dev, 0);
+
+	return rc < 0 ? -1 : 0;
+}
+
+int rtlsdr_r82xx_decode_gain(uint8_t r3, rtlsdr_r82xx_gain_t *gain)
+{
+	r82xx_agc_gain_t g;
+	int rc;
+
+	if (!gain)
+		return -1;
+
+	rc = r82xx_decode_agc_gain(r3, &g);
+	if (rc < 0)
+		return -1;
+
+	gain->lna_index = g.lna_index;
+	gain->mixer_index = g.mixer_index;
+	gain->lna_gain_tenths_db = g.lna_gain_tenths_db;
+	gain->mixer_gain_tenths_db = g.mixer_gain_tenths_db;
+	gain->total_gain_tenths_db = g.total_gain_tenths_db;
+
+	return 0;
+}
+
+int rtlsdr_r82xx_read_gain(rtlsdr_dev_t *dev, rtlsdr_r82xx_gain_t *gain)
+{
+	r82xx_agc_gain_t g;
+	int rc;
+
+	if (!dev || !gain)
+		return -1;
+
+	if ((dev->tuner_type != RTLSDR_TUNER_R820T) && (dev->tuner_type != RTLSDR_TUNER_R828D))
+		return -1;
+
+	rtlsdr_set_i2c_repeater(dev, 1);
+	rc = r82xx_read_agc_gain(&dev->r82xx_p, &g);
+	rtlsdr_set_i2c_repeater(dev, 0);
+
+	if (rc < 0)
+		return -1;
+
+	gain->lna_index = g.lna_index;
+	gain->mixer_index = g.mixer_index;
+	gain->lna_gain_tenths_db = g.lna_gain_tenths_db;
+	gain->mixer_gain_tenths_db = g.mixer_gain_tenths_db;
+	gain->total_gain_tenths_db = g.total_gain_tenths_db;
+
+	return 0;
+}
+
+int rtlsdr_rtl2832_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t reg, uint8_t *val)
+{
+	unsigned char data = 0;
+	uint16_t index = page;
+	uint16_t addr = (reg << 8) | 0x20;
+	int r;
+
+	if (!dev || !val)
+		return -1;
+
+	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, &data, 1, CTRL_TIMEOUT);
+	if (r != 1) {
+		if (r < 0)
+			fprintf(stderr, "%s failed with %d\n", __FUNCTION__, r);
+		return -1;
+	}
+
+	*val = (uint8_t) data;
+	return 0;
+}
+
+int rtlsdr_rtl2832_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t reg, uint8_t val)
+{
+	if (!dev)
+		return -1;
+
+	return rtlsdr_demod_write_reg(dev, page, reg, val, 1) < 0 ? -1 : 0;
 }

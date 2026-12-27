@@ -125,4 +125,24 @@ int r82xx_toggle_test(struct r82xx_priv *priv, int toggle);
 int r82xx_set_vga_gain(struct r82xx_priv *priv);
 int r82xx_set_dither(struct r82xx_priv *priv, int dither);
 
+int r82xx_read_reg(struct r82xx_priv *priv, uint8_t reg, uint8_t *val);
+int r82xx_write_reg_masked(struct r82xx_priv *priv, uint8_t reg, uint8_t val, uint8_t mask);
+int r82xx_read_block(struct r82xx_priv *priv, uint8_t reg, uint8_t *val, int len);
+int r82xx_write_reg_forced(struct r82xx_priv *priv, uint8_t reg, uint8_t val);
+
+/*
+ * Live AGC gain readback from R3 (RF_INDICATOR). See rtlsdr_r82xx_gain_t in
+ * rtl-sdr.h for the field meanings and validity conditions.
+ */
+typedef struct r82xx_agc_gain {
+	uint8_t lna_index;
+	uint8_t mixer_index;
+	int lna_gain_tenths_db;
+	int mixer_gain_tenths_db;
+	int total_gain_tenths_db;
+} r82xx_agc_gain_t;
+
+int r82xx_decode_agc_gain(uint8_t r3, r82xx_agc_gain_t *gain);
+int r82xx_read_agc_gain(struct r82xx_priv *priv, r82xx_agc_gain_t *gain);
+
 #endif
