@@ -217,6 +217,7 @@ void usage(void)
 		"\t    enables low-leakage downsample filter\n"
 		"\t    size can be 0 or 9.  0 has bad roll off\n"
 		"\t[-A std/fast/lut choose atan math (default: std)]\n"
+		"\t[-B buf_bytes USB buffer size in bytes (default: 16384, multiple of 512)]\n"
 		//"\t[-C clip_path (default: off)\n"
 		//"\t (create time stamped raw clips, requires squelch)\n"
 		//"\t (path must have '\%s' and will expand to date_time_freq)\n"
@@ -847,6 +848,7 @@ static void *output_thread_fn(void *arg)
 		safe_cond_wait(&s->ready, &s->ready_m);
 		pthread_rwlock_rdlock(&s->rw);
 		fwrite(s->result, 2, s->result_len, s->file);
+		fflush(s->file);
 		pthread_rwlock_unlock(&s->rw);
 	}
 	return 0;
@@ -1058,13 +1060,14 @@ int main(int argc, char **argv)
 	int r, opt;
 	int dev_given = 0;
 	int custom_ppm = 0;
-    int enable_biastee = 0;
+	int enable_biastee = 0;
+	uint32_t custom_buf_len = 0;
 	dongle_init(&dongle);
 	demod_init(&demod);
 	output_init(&output);
 	controller_init(&controller);
 
-	while ((opt = getopt(argc, argv, "d:f:g:s:b:l:o:t:r:p:E:F:A:M:hT")) != -1) {
+	while ((opt = getopt(argc, argv, "d:f:g:s:b:B:l:o:t:r:p:E:F:A:M:hT")) != -1) {
 		switch (opt) {
 		case 'd':
 			dongle.dev_index = verbose_device_search(optarg);
@@ -1161,6 +1164,9 @@ int main(int argc, char **argv)
 				demod.deemph = 1;
 				demod.squelch_level = 0;}
 			break;
+		case 'B':
+			custom_buf_len = (uint32_t)atofs(optarg);
+			break;
 		case 'T':
 			enable_biastee = 1;
 			break;
@@ -1189,6 +1195,14 @@ int main(int argc, char **argv)
 	}
 
 	ACTUAL_BUF_LENGTH = lcm_post[demod.post_downsample] * DEFAULT_BUF_LENGTH;
+	if (custom_buf_len > 0) {
+		if (custom_buf_len < 512 || (custom_buf_len % 512) != 0 || custom_buf_len > MAXIMUM_BUF_LENGTH) {
+			fprintf(stderr, "Error: -B buffer size must be a multiple of 512 between 512 and %d.\n", MAXIMUM_BUF_LENGTH);
+			exit(1);
+		}
+		ACTUAL_BUF_LENGTH = (int)custom_buf_len;
+	}
+	dongle.buf_len = (uint32_t)ACTUAL_BUF_LENGTH;
 
 	if (!dev_given) {
 		dongle.dev_index = verbose_device_search("0");
