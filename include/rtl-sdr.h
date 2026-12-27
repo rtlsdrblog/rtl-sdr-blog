@@ -71,6 +71,21 @@ RTLSDR_API int rtlsdr_open(rtlsdr_dev_t **dev, uint32_t index);
 
 RTLSDR_API int rtlsdr_close(rtlsdr_dev_t *dev);
 
+/*!
+ * Reset the device's USB connection and restore its settings.
+ *
+ * For a device that is present on the bus but no longer answers: transfers
+ * fail, every later call fails, and reopening from the application does not
+ * help because the host side of the link is stuck. A port reset repairs that
+ * without a power cycle. Sample rate, centre frequency, frequency correction,
+ * gain and direct sampling are re-applied afterwards.
+ *
+ * \param dev the device handle given by rtlsdr_open()
+ * \return 0 on success, negative on error. -ENODEV means the device
+ *         re-enumerated and the handle should be closed and reopened.
+ */
+RTLSDR_API int rtlsdr_reset(rtlsdr_dev_t *dev);
+
 /* configuration functions */
 
 /*!
