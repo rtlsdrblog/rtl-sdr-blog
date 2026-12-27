@@ -1928,10 +1928,12 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
 		 * transfer must stay with us, otherwise libusb would still own
 		 * a transfer we are about to free */
 		if (RTLSDR_RUNNING == dev->async_status) {
-			if (libusb_submit_transfer(xfer) < 0)
+			if (libusb_submit_transfer(xfer) < 0) {
 				dev->dev_lost = 1;
-			else
+				rtlsdr_cancel_async(dev);
+			} else {
 				dev->xfer_in_flight++;
+			}
 		}
 		dev->xfer_errors = 0;
 	} else if (LIBUSB_TRANSFER_TIMED_OUT == xfer->status) {
@@ -1953,11 +1955,20 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
 				"canceling...\n", xfer->status);
 		} else if (++dev->xfer_errors >= dev->xfer_buf_num) {
 			dev->dev_lost = 1;
+			rtlsdr_cancel_async(dev);
 			fprintf(stderr, "cb transfer status: %d, "
 				"giving up after %u failures\n",
 				xfer->status, dev->xfer_errors);
-		} else if (libusb_submit_transfer(xfer) < 0) {
-			dev->dev_lost = 1;
+		} else if (RTLSDR_RUNNING == dev->async_status) {
+			if (libusb_submit_transfer(xfer) < 0) {
+				dev->dev_lost = 1;
+				rtlsdr_cancel_async(dev);
+			} else {
+				/* Still owned by libusb: the count decremented at
+				 * entry must be restored, or teardown would free
+				 * this transfer while libusb is still using it. */
+				dev->xfer_in_flight++;
+			}
 		}
 	}
 }
