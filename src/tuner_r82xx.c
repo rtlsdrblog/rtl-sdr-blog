@@ -26,6 +26,17 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static void r82xx_delay_ms(unsigned int ms) { Sleep(ms); }
+#else
+#include <unistd.h>
+static void r82xx_delay_ms(unsigned int ms) { usleep(ms * 1000u); }
+#endif
+
 #include "rtlsdr_i2c.h"
 #include "tuner_r82xx.h"
 
@@ -258,9 +269,6 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 {
 	int rc, size, pos = 0;
 
-	/* Store the shadow registers */
-	shadow_store(priv, reg, val, len);
-
 	do {
 		if (len > priv->cfg->max_i2c_msg_len - 1)
 			size = priv->cfg->max_i2c_msg_len - 1;
@@ -282,6 +290,8 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 			return -1;
 		}
 
+		/* Update the shadow only after this chunk actually reached the chip. */
+		shadow_store(priv, reg, &val[pos], size);
 		reg += size;
 		len -= size;
 		pos += size;
@@ -427,7 +437,6 @@ static int r82xx_set_mux(struct r82xx_priv *priv, uint32_t freq)
 static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 {
 	int rc, i;
-	unsigned sleep_time = 10000;
 	uint64_t vco_freq;
 	uint32_t vco_fra;	/* VCO contribution by SDM (kHz) */
 	uint32_t vco_min = 1770000;
@@ -545,7 +554,7 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 		return rc;
 
 	for (i = 0; i < 2; i++) {
-//		usleep_range(sleep_time, sleep_time + 1000);
+		r82xx_delay_ms(10);
 
 		/* Check if PLL has locked */
 		rc = r82xx_read(priv, 0x00, data, 3);
@@ -568,7 +577,10 @@ static int r82xx_set_pll(struct r82xx_priv *priv, uint32_t freq)
 	if (!(data[2] & 0x40)) {
 		fprintf(stderr, "[R82XX] PLL not locked!\n");
 		priv->has_lock = 0;
-		return 0;
+		/* Restore the post-lock autotune clock even on failure; otherwise the
+		 * next attempt starts with the 128 kHz acquisition setting left in R1A. */
+		r82xx_write_reg_mask(priv, 0x1a, 0x08, 0x08);
+		return -1;
 	}
 
 	priv->has_lock = 1;
@@ -718,7 +730,7 @@ static int r82xx_sysfreq_sel(struct r82xx_priv *priv, uint32_t freq,
 		if (rc < 0)
 			return rc;
 
-//		msleep(250);
+		r82xx_delay_ms(10);
 
 		/* write LNA TOP = 3 */
 		rc = r82xx_write_reg_mask(priv, 0x1d, 0x18, 0x38);
@@ -824,7 +836,7 @@ static int r82xx_set_tv_standard(struct r82xx_priv *priv,
 		rc = r82xx_write_reg_mask(priv, 0x1d, 0x00, 0x38);
 		if (rc < 0)
 			return rc;
-//		usleep_range(1000, 2000);
+		r82xx_delay_ms(1);
 	}
 	priv->int_freq = if_khz * 1000;
 
@@ -858,7 +870,7 @@ static int r82xx_set_tv_standard(struct r82xx_priv *priv,
 			if (rc < 0)
 				return rc;
 
-//			usleep_range(1000, 2000);
+			r82xx_delay_ms(1);
 
 			/* Stop Trigger */
 			rc = r82xx_write_reg_mask(priv, 0x0b, 0x00, 0x10);
@@ -1187,8 +1199,11 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 		goto err;
 
 	rc = r82xx_set_pll(priv, lo_freq);
-	if (rc < 0 || !priv->has_lock)
+	if (rc < 0 || !priv->has_lock) {
+		if (rc >= 0)
+			rc = -1;
 		goto err;
+	}
 
 	if (is_rtlsdr_blog_v4) {
 		/* determine if notch filters should be on or off notches are turned OFF
@@ -1407,7 +1422,7 @@ static int r82xx_xtal_check(struct r82xx_priv *priv)
 		if (rc < 0)
 			return rc;
 
-//		usleep_range(5000, 6000);
+		r82xx_delay_ms(5);
 
 		rc = r82xx_read(priv, 0x00, data, sizeof(data));
 		if (rc < 0)
@@ -1447,6 +1462,8 @@ int r82xx_init(struct r82xx_priv *priv)
 	/* Initialize registers */
 	rc = r82xx_write(priv, 0x05,
 			 r82xx_init_array, sizeof(r82xx_init_array));
+	if (rc < 0)
+		goto err;
 
 	rc = r82xx_set_tv_standard(priv, 3, TUNER_DIGITAL_TV, 0);
 	if (rc < 0)
