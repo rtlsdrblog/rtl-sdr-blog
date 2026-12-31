@@ -64,6 +64,14 @@ elseif(MSVC14 OR MSVC14)
 endif()
 
 ########################################################################
+# Let the installed tools find the library on macOS, where the loader does
+# not search the prefix on its own
+########################################################################
+if(APPLE AND NOT CMAKE_INSTALL_NAME_DIR)
+    set(CMAKE_INSTALL_NAME_DIR ${CMAKE_INSTALL_FULL_LIBDIR})
+endif()
+
+########################################################################
 # Find build dependencies
 ########################################################################
 find_package(Threads)
